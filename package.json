@@ -1,0 +1,17 @@
+{
+  "name": "avito-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Мониторинг новых объявлений Авито, HH.ru и Юлы с фоновыми уведомлениями",
+  "scripts": {
+    "sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/core": "^6.1.2",
+    "monitor-plugin": "file:packages/monitor-plugin"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.2"
+  }
+}
