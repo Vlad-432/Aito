@@ -8,45 +8,50 @@
 </head>
 <body>
 
-  <header class="topbar">
-    <div class="topbar-title">
-      <h1>Монитор объявлений</h1>
+  <header class="navbar">
+    <div class="navbar-title">
+      <h1>Монитор</h1>
       <p id="statusLine" class="status-off">мониторинг выключен</p>
     </div>
     <button id="toggleBtn" class="toggle-btn">Запустить</button>
   </header>
 
-  <nav class="tabs">
-    <button class="tab active" data-tab="searches">Поиски</button>
-    <button class="tab" data-tab="new">Новое <span id="newCount" class="count-pill">0</span></button>
-    <button class="tab" data-tab="seen">Просмотрено</button>
-  </nav>
+  <div class="segmented">
+    <button class="seg active" data-tab="searches">Поиски</button>
+    <button class="seg" data-tab="new">Новое <span id="newCount" class="count-pill">0</span></button>
+    <button class="seg" data-tab="seen">Просмотрено</button>
+  </div>
 
   <main>
     <section id="tab-searches" class="tab-panel active">
       <form id="addForm" class="add-form">
-        <label>Источник
+        <div class="form-row">
+          <label>Источник</label>
           <select id="sourceSelect">
             <option value="avito">Авито</option>
             <option value="yula">Юла</option>
             <option value="hh">HH.ru</option>
           </select>
-        </label>
-        <label>Название (для себя)
+        </div>
+        <div class="form-row">
+          <label>Название (для себя)</label>
           <input id="labelInput" type="text" placeholder="например: iPhone 16 1TB">
-        </label>
-        <label>Ссылка на поиск
+        </div>
+        <div class="form-row">
+          <label>Ссылка на поиск</label>
           <input id="urlInput" type="url" placeholder="вставьте ссылку из адресной строки" required>
-        </label>
-        <label>Интервал проверки
+        </div>
+        <div class="form-row">
+          <label>Интервал проверки</label>
           <select id="intervalSelect">
-            <option value="30">каждые 30 секунд</option>
-            <option value="45" selected>каждые 45 секунд</option>
+            <option value="10">каждые 10 секунд</option>
+            <option value="30" selected>каждые 30 секунд</option>
+            <option value="45">каждые 45 секунд</option>
             <option value="60">каждую минуту</option>
             <option value="300">каждые 5 минут</option>
           </select>
-        </label>
-        <button type="submit">Добавить поиск</button>
+        </div>
+        <button type="submit" class="primary-btn">Добавить поиск</button>
       </form>
 
       <ul id="searchList" class="search-list"></ul>
@@ -65,8 +70,8 @@
   </main>
 
   <p class="hint">
-    Как получить ссылку: откройте поиск на сайте, настройте фильтры (цена, регион, модель и т.д.),
-    скопируйте ссылку из адресной строки и вставьте сюда.
+    Как получить ссылку: откройте поиск на сайте, настройте фильтры и сортировку
+    (например «Сначала новые»), скопируйте ссылку из адресной строки и вставьте сюда.
   </p>
 
   <script src="app.js"></script>
