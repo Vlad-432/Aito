@@ -4,20 +4,24 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.regex.Pattern
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * HH.ru отдаёт официальный публичный API (api.hh.ru) — его и используем,
  * вместо того чтобы разбирать HTML. Это единственный из трёх источников,
  * где есть документированный способ получать те же результаты, что видно
- * в поиске на сайте.
- *
- * На вход — обычная ссылка на поиск вакансий вида:
- * https://hh.ru/search/vacancy?text=android+разработчик&area=1&salary=...
- * Мы переносим её параметры на https://api.hh.ru/vacancies.
+ * в поиске на сайте, включая точную дату публикации — без доп. запросов.
  */
 object HhApi {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
+    private val displayFormat = SimpleDateFormat("dd.MM, HH:mm", Locale.US)
 
     fun fetchListings(searchUrl: String): List<Listing> {
         val query = searchUrl.substringAfter("?", "")
@@ -53,12 +57,21 @@ object HhApi {
                 } else "не указана"
                 val url = v.optString("alternate_url", "https://hh.ru/vacancy/$id")
 
+                val publishedAt = try {
+                    val raw = v.optString("published_at", "")
+                    if (raw.isNotBlank()) displayFormat.format(isoFormat.parse(raw)!!) else null
+                } catch (_: Exception) { null }
+
+                val logo = v.optJSONObject("employer")?.optJSONObject("logo_urls")?.optString("original")
+
                 out.add(
                     Listing(
                         externalId = "hh_$id",
                         title = name,
                         subtitle = "$employer · $salaryText",
-                        url = url
+                        url = url,
+                        imageUrl = logo?.ifBlank { null },
+                        publishedAt = publishedAt
                     )
                 )
             }
@@ -66,10 +79,3 @@ object HhApi {
         }
     }
 }
-
-data class Listing(
-    val externalId: String,
-    val title: String,
-    val subtitle: String,
-    val url: String
-)

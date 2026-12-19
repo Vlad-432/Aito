@@ -92,6 +92,14 @@ class MonitorPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun setFavorite(call: PluginCall) {
+        val itemId = call.getString("itemId") ?: return call.reject("itemId required")
+        val value = call.getBoolean("value") ?: true
+        storage.setFavorite(itemId, value)
+        call.resolve()
+    }
+
+    @PluginMethod
     fun start(call: PluginCall) {
         val intent = Intent(context, MonitorService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

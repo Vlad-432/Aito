@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -15,28 +16,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 /**
  * Foreground Service — держит процесс приложения живым в фоне (Android не
- * убивает его просто так, пока показан постоянный значок в шторке) и
- * крутит цикл: для каждого сохранённого поиска по очереди — скачать,
- * разобрать, сравнить с уже виденными id, для новых — показать
- * уведомление и сохранить в историю.
+ * убивает его просто так, пока показан постоянный значок в шторке).
  *
- * Важно: это НЕ способ опрашивать "каждую секунду, как попросили в чате" —
- * ниже стоит нижняя граница в 15 секунд на поиск, чтобы не положить
- * сайты-источники частыми запросами и не разрядить телефон раньше времени.
+ * Каждый сохранённый поиск опрашивается в СВОЕЙ отдельной корутине со
+ * своим собственным интервалом — поэтому "каждые 10 сек" для одного поиска
+ * не растягивается из-за того, что добавлены другие поиски.
  */
 class MonitorService : Service() {
 
     private val scope = CoroutineScope(Dispatchers.IO + Job())
     private lateinit var storage: Storage
+    private val activeJobs = mutableMapOf<String, Job>()
+
+    private val imageClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .build()
 
     companion object {
         const val CHANNEL_ID = "monitor_service_channel"
+        const val CHANNEL_ID_RESULTS = "monitor_results_channel"
         const val FOREGROUND_NOTIFICATION_ID = 1
-        const val MIN_INTERVAL_SEC = 15
+        // Нижняя граница интервала опроса: чем чаще, тем выше риск, что сайт
+        // начнёт отдавать капчу, плюс быстрее сядет батарея.
+        const val MIN_INTERVAL_SEC = 10
     }
 
     override fun onCreate() {
@@ -45,42 +55,61 @@ class MonitorService : Service() {
         createChannels()
         startForeground(FOREGROUND_NOTIFICATION_ID, buildForegroundNotification())
         storage.setRunning(true)
-        scope.launch { pollLoop() }
+        scope.launch { supervisorLoop() }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // START_STICKY — если систему всё же пришлось убить процесс из-за
-        // нехватки памяти, Android попробует перезапустить сервис позже.
-        return START_STICKY
-    }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
         storage.setRunning(false)
+        for (job in activeJobs.values) job.cancel()
+        activeJobs.clear()
         scope.coroutineContext[Job]?.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private suspend fun pollLoop() {
+    private suspend fun supervisorLoop() {
         while (true) {
             val searches = storage.getSearches()
-            if (searches.length() == 0) {
-                delay(10_000)
-                continue
-            }
+            val currentIds = mutableSetOf<String>()
             for (i in 0 until searches.length()) {
-                val search = searches.getJSONObject(i)
-                try {
-                    pollOne(search)
-                } catch (_: Exception) {
-                    // сетевая ошибка / сайт недоступен / капча — пропускаем этот цикл,
-                    // не роняем сервис целиком
+                val id = searches.getJSONObject(i).getString("id")
+                currentIds.add(id)
+                if (!activeJobs.containsKey(id)) {
+                    activeJobs[id] = scope.launch { searchLoop(id) }
                 }
-                val intervalSec = search.optInt("intervalSec", 45).coerceAtLeast(MIN_INTERVAL_SEC)
-                delay(intervalSec * 1000L)
             }
+            val removed = activeJobs.keys.filter { it !in currentIds }
+            for (id in removed) {
+                activeJobs[id]?.cancel()
+                activeJobs.remove(id)
+            }
+            delay(10_000)
         }
+    }
+
+    private suspend fun searchLoop(searchId: String) {
+        while (true) {
+            val search = findSearchById(searchId) ?: return
+            try {
+                pollOne(search)
+            } catch (_: Exception) {
+                // сетевая ошибка / капча / сайт недоступен — пропускаем цикл
+            }
+            val intervalSec = search.optInt("intervalSec", 45).coerceAtLeast(MIN_INTERVAL_SEC)
+            delay(intervalSec * 1000L)
+        }
+    }
+
+    private fun findSearchById(id: String): JSONObject? {
+        val searches = storage.getSearches()
+        for (i in 0 until searches.length()) {
+            val s = searches.getJSONObject(i)
+            if (s.getString("id") == id) return s
+        }
+        return null
     }
 
     private fun pollOne(search: JSONObject) {
@@ -96,7 +125,23 @@ class MonitorService : Service() {
             else -> AvitoParser.fetchListings(url)
         }
 
+        // Первый проход для этого поиска — просто запоминаем текущие объявления
+        // как базу, БЕЗ уведомлений.
+        val firstRun = !storage.isSearchInitialized(searchId)
+
         for (listing in listings) {
+            // Точную дату публикации для Авито/Юлы можно узнать только на
+            // странице самого объявления — запрашиваем её только для тех,
+            // что реально новые (не для всей пачки на каждом цикле).
+            var publishedAt = listing.publishedAt
+            if (!firstRun && publishedAt == null) {
+                publishedAt = when (source) {
+                    "avito" -> runCatching { AvitoParser.fetchPublishedAt(listing.url) }.getOrNull()
+                    "yula" -> runCatching { YulaParser.fetchPublishedAt(listing.url) }.getOrNull()
+                    else -> null
+                }
+            }
+
             val item = JSONObject().apply {
                 put("id", listing.externalId)
                 put("searchId", searchId)
@@ -104,16 +149,37 @@ class MonitorService : Service() {
                 put("price", listing.subtitle)
                 put("url", listing.url)
                 put("source", source)
+                put("image", listing.imageUrl ?: JSONObject.NULL)
+                put("publishedAt", publishedAt ?: JSONObject.NULL)
                 put("foundAt", System.currentTimeMillis())
             }
             val isNew = storage.addItemIfNew(item)
             if (isNew) {
-                notifyNewListing(label, listing)
+                if (firstRun) {
+                    storage.markSeen(listing.externalId)
+                } else {
+                    notifyNewListing(label, listing, publishedAt)
+                }
             }
+        }
+
+        if (firstRun) storage.markSearchInitialized(searchId)
+    }
+
+    private fun downloadBitmap(url: String): Bitmap? {
+        return try {
+            val request = Request.Builder().url(url).build()
+            imageClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val bytes = resp.body?.bytes() ?: return null
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
-    private fun notifyNewListing(searchLabel: String, listing: Listing) {
+    private fun notifyNewListing(searchLabel: String, listing: Listing, publishedAt: String?) {
         val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(listing.url))
         openIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
         val pendingIntent = PendingIntent.getActivity(
@@ -121,21 +187,32 @@ class MonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID_RESULTS)
+        val whenText = publishedAt?.let { " · $it" } ?: ""
+        val contentText = "${listing.title} — ${listing.subtitle}$whenText"
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID_RESULTS)
             .setContentTitle("$searchLabel: новое объявление")
-            .setContentText("${listing.title} — ${listing.subtitle}")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("${listing.title} — ${listing.subtitle}"))
+            .setContentText(contentText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
+
+        // Фото — только одно, если есть; нет фото — обычное текстовое уведомление.
+        val bitmap = listing.imageUrl?.let { downloadBitmap(it) }
+        if (bitmap != null) {
+            builder.setLargeIcon(bitmap)
+            builder.setStyle(
+                NotificationCompat.BigPictureStyle()
+                    .bigPicture(bitmap)
+                    .setSummaryText(contentText)
+            )
+        }
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(listing.externalId.hashCode(), notification)
+        nm.notify(listing.externalId.hashCode(), builder.build())
     }
-
-    private val CHANNEL_ID_RESULTS = "monitor_results_channel"
 
     private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

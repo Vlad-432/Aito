@@ -67,6 +67,7 @@ class Storage(context: Context) {
             if (items.getJSONObject(i).getString("id") == id) return false
         }
         item.put("seen", false)
+        item.put("favorite", false)
         items.put(item)
         // ограничиваем историю последними 500 объявлениями, чтобы не разрастаться бесконечно
         val trimmed = if (items.length() > 500) {
@@ -107,8 +108,37 @@ class Storage(context: Context) {
         saveItems(items)
     }
 
+    fun setFavorite(itemId: String, value: Boolean) {
+        val items = getItems()
+        for (i in 0 until items.length()) {
+            val it = items.getJSONObject(i)
+            if (it.getString("id") == itemId) it.put("favorite", value)
+        }
+        saveItems(items)
+    }
+
     // ---- Общие настройки ----
 
     fun isRunning(): Boolean = prefs.getBoolean("running", false)
     fun setRunning(v: Boolean) { prefs.edit().putBoolean("running", v).apply() }
+
+    // ---- Флаг "первый проход уже сделан" для каждого поиска ----
+    // Нужен, чтобы при добавлении нового поиска не слать уведомления на все
+    // объявления, которые уже были на сайте до момента добавления — только
+    // на те, что появятся после первого прохода.
+
+    fun isSearchInitialized(searchId: String): Boolean =
+        (prefs.getStringSet("initialized_searches", emptySet()) ?: emptySet()).contains(searchId)
+
+    fun markSearchInitialized(searchId: String) {
+        val set = (prefs.getStringSet("initialized_searches", emptySet()) ?: emptySet()).toMutableSet()
+        set.add(searchId)
+        prefs.edit().putStringSet("initialized_searches", set).apply()
+    }
+
+    fun clearSearchInitialized(searchId: String) {
+        val set = (prefs.getStringSet("initialized_searches", emptySet()) ?: emptySet()).toMutableSet()
+        set.remove(searchId)
+        prefs.edit().putStringSet("initialized_searches", set).apply()
+    }
 }
